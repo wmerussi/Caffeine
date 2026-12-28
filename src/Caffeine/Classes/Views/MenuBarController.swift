@@ -73,10 +73,8 @@ class MenuBarController: NSObject {
     private func updateIcon() {
         guard let button = statusItem?.button else { return }
 
-        let imageName = self.viewModel.isActive ? "active" : "inactive"
-        if let image = NSImage(named: NSImage.Name(imageName)) {
-            button.image = image
-        }
+        // Custom glyph icons: ⌬ when active, ⎔ when inactive
+        button.image = Self.glyphIcon(self.viewModel.isActive ? Self.activeGlyph : Self.inactiveGlyph)
 
         if self.viewModel.isActive {
             button.setAccessibilityValue(NSLocalizedString(
@@ -91,6 +89,54 @@ class MenuBarController: NSObject {
                 comment: "Accessibility value announced when Caffeine is not preventing sleep"
             ))
         }
+    }
+
+    private static let activeGlyph = "\u{232C}" // ⌬
+    private static let inactiveGlyph = "\u{2394}" // ⎔
+
+    /// Glyphs drawn rotated 90° so both hexagons share the same orientation (pointy top)
+    private static let rotatedGlyphs: Set<String> = [inactiveGlyph]
+
+    /// Renders a text glyph as a template image whose ink fills the menu bar height.
+    /// Both glyphs share one fixed canvas so the status item never changes size when toggling.
+    private static func glyphIcon(_ glyph: String) -> NSImage {
+        let barHeight = NSStatusBar.system.thickness
+        let targetHeight = barHeight - 6 // ink height, leaving a little breathing room
+        let font = NSFont(name: "Apple Symbols", size: 100) ?? NSFont.systemFont(ofSize: 100)
+
+        /// Returns the line, its ink bounds, whether it is rotated, the scale, and its final drawn width
+        func measure(_ g: String) -> (CTLine, CGRect, Bool, CGFloat, CGFloat) {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: g, attributes: [.font: font])
+            )
+            let ink = CTLineGetImageBounds(line, nil)
+            let rotated = rotatedGlyphs.contains(g)
+            let inkHeight = rotated ? ink.width : ink.height
+            let inkWidth = rotated ? ink.height : ink.width
+            let scale = targetHeight / max(inkHeight, 1)
+            return (line, ink, rotated, scale, inkWidth * scale)
+        }
+
+        // Common canvas width: the widest of both glyphs once scaled
+        let canvasWidth = ceil([activeGlyph, inactiveGlyph].map { measure($0).4 }.max() ?? targetHeight) + 2
+
+        let (line, ink, rotated, scale, _) = measure(glyph)
+        let size = NSSize(width: canvasWidth, height: barHeight)
+
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            // Center the glyph's ink in the canvas, then rotate/scale around that center
+            ctx.translateBy(x: canvasWidth / 2, y: barHeight / 2)
+            if rotated { ctx.rotate(by: .pi / 2) }
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -ink.midX, y: -ink.midY)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.textPosition = .zero
+            CTLineDraw(line, ctx)
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     @objc
@@ -184,16 +230,6 @@ class MenuBarController: NSObject {
         aboutItem.target = self
         aboutItem.setAccessibilityIdentifier("MenuBarController.aboutMenuItem")
         menu.addItem(aboutItem)
-
-        // Update
-        let updatesItem = NSMenuItem(
-            title: String(localized: "Check for Updates..."),
-            action: #selector(checkForUpdates(_:)),
-            keyEquivalent: ""
-        )
-        updatesItem.target = self
-        updatesItem.setAccessibilityIdentifier("MenuBarController.checkForUpdatesMenuItem")
-        menu.addItem(updatesItem)
 
         menu.addItem(NSMenuItem.separator())
 
